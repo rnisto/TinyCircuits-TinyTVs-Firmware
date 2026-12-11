@@ -525,8 +525,31 @@ int prevVideo() {
 }
 
 int nextVideo() {
+  if (aviCount <= 0) {
+  return 0;
+  }
   channelNumber++;
   if (channelNumber > aviCount) {
+    // Remember the last episode of the previous cycle
+    char lastVideo[sizeof(aviList[0])];
+    strcpy(lastVideo, aviList[aviCount - 1]);
+    // Shuffle the playlist
+    for (int i = aviCount - 1; i > 0; i--) {
+      int j = random(i + 1);
+      char temp[sizeof(aviList[0])];
+      strcpy(temp, aviList[i]);
+      strcpy(aviList[i], aviList[j]);
+      strcpy(aviList[j], temp);
+    }
+    // Prevent the first episode repeating immediately
+    if (strcmp(aviList[0], lastVideo) == 0) {
+      int j = random(1, aviCount);
+      char temp[sizeof(aviList[0])];
+      strcpy(temp, aviList[0]);
+      strcpy(aviList[0], aviList[j]);
+      strcpy(aviList[j], temp);
+    }
+    // Restart the playlist
     channelNumber = 1;
   }
   return startVideoByChannel(channelNumber);
@@ -570,65 +593,58 @@ int strcasecmp_withNumbers(const void *void_a, const void *void_b) {
 
 //#define cdc SerialUSB
 int loadVideoList(char * splashFN) {
-  //delay(5000);
-  char * temporaryFileNameList = (char *)sharedBuffer; //use video and audio buffers to alphabetize filenames
-  int tempFileNameLength = MAX_LFN_LEN;
-#ifndef TinyTVKit
-  //sd.vol()->ls(&);
-#else
-  //sd.vol()->ls(&Serial);
-#endif
   infile.close();
   File32 rootDir;
   if (!rootDir.openRoot(sd.vol())) {
     dbgPrint("SD read error?");
+    return 0;
   }
   char fileName[MAX_LFN_LEN];
   aviCount = 0;
+  // Read filenames directly into aviList
   while (infile.openNext(&rootDir, O_RDONLY) && aviCount < maxVideos) {
     memset(fileName, 0, MAX_LFN_LEN);
     infile.getSFN(fileName, MAX_LFN_LEN);
     infile.getName(fileName, MAX_LFN_LEN);
     if (fileName[0] != '.') {
-      if ( !strcasecmp(fileName, "splash.avi") || !strcasecmp(fileName, "splash.tsv")) {
-        // Do not add to list
+      if (!strcasecmp(fileName, "splash.avi") ||
+          !strcasecmp(fileName, "splash.tsv")) {
+
+        // Do not add the splash screen to the playlist
         infile.getSFN(splashFN, 15);
-      }else if (!strcasecmp(fileName + strlen(fileName) - 4, ".avi") || !strcasecmp(fileName + strlen(fileName) - 4, ".tsv")) {
-        // Regular video
-        strcpy(temporaryFileNameList + (aviCount * tempFileNameLength), fileName);
+      } else if (strlen(fileName) >= 4 &&
+                 (!strcasecmp(fileName + strlen(fileName) - 4, ".avi") ||
+                  !strcasecmp(fileName + strlen(fileName) - 4, ".tsv"))) {
+
+        // Store the short filename directly in aviList
+        memset(aviList[aviCount], 0, sizeof(aviList[aviCount]));
+        infile.getSFN(aviList[aviCount], sizeof(aviList[aviCount]));
         aviCount++;
-      } else {
-        //dbgPrint("Found non-AVI file, skipping");
       }
     }
-    int e =  rootDir.getError();
+    int e = rootDir.getError();
     if (e) {
       dbgPrint("Directory error " + String(e));
       break;
     }
     infile.close();
   }
-  dbgPrint("");
-  for (int i = 0; i < aviCount; i++) {
-    //dbgPrint(aviList[i]);
-    dbgPrint(temporaryFileNameList + (i * tempFileNameLength));
-  }
-  dbgPrint("");
-  if (alphabetizedPlaylist) {
-    qsort(temporaryFileNameList, aviCount, tempFileNameLength, strcasecmp_withNumbers);
-    for (int i = 0; i < aviCount; i++) {
-      //dbgPrint(aviList[i]);
-      dbgPrint(temporaryFileNameList + (i * tempFileNameLength));
-    }
-    dbgPrint("");
-  }
   rootDir.close();
+  // Display the filenames before shuffling (debugging)
+  dbgPrint("");
   for (int i = 0; i < aviCount; i++) {
-    if (infile.open(temporaryFileNameList + (i * tempFileNameLength), O_RDONLY)) {
-      infile.getSFN(aviList[i], 13);
-    }
-    infile.close();
+    dbgPrint(aviList[i]);
   }
+  dbgPrint("");
+  // Fisher-Yates shuffle
+  for (int i = aviCount - 1; i > 0; i--) {
+    int j = random(i + 1);
+    char temp[sizeof(aviList[0])];
+    strcpy(temp, aviList[i]);
+    strcpy(aviList[i], aviList[j]);
+    strcpy(aviList[j], temp);
+  }
+  // Display the shuffled filenames (debugging)
   dbgPrint("");
   for (int i = 0; i < aviCount; i++) {
     dbgPrint(aviList[i]);
