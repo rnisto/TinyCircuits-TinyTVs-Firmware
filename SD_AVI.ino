@@ -10,7 +10,8 @@
 //-------------------------------------------------------------------------------
 
 const int maxVideos = MAX_VIDEO_FILES;
-char aviList[maxVideos][13] = {"\0"};
+uint16_t aviList[maxVideos];
+char currentFilename[13] = {0};
 int aviCount = 0;
 uint32_t livePos;
 uint8_t nextChunkTag[8];
@@ -495,11 +496,14 @@ int startVideo(const char* n, int startTimeS) {
 }
 
 
-char * getCurrentFilename() {
-  return aviList[channelNumber - 1];
+char* getCurrentFilename() {
+    return currentFilename;
 }
 
 int startVideoByChannel(int channelNum) {
+  if (aviCount <= 0) {
+    return 0;
+  }
   channelNumber = channelNum;
   if (channelNumber < 1) {
     channelNumber = 1;
@@ -507,10 +511,20 @@ int startVideoByChannel(int channelNum) {
   if (channelNumber > aviCount) {
     channelNumber = aviCount;
   }
-
-  dbgPrint("Playing " + String(aviList[channelNumber - 1]) + " Channel # is " + String(channelNumber));
-
-  if (startVideo(aviList[channelNumber - 1], liveMode ? (millis() + millisOffset) / 1000 : 0)) {
+  // Clear the previous cached filename.
+  currentFilename[0] = '\0';
+  // Open the selected file using its directory index.
+  if (!infile.open(&dir, aviList[channelNumber - 1], O_RDONLY)) {
+    dbgPrint("Failed to open playlist entry");
+    return 0;
+  }
+  // Retrieve and cache its short filename.
+  infile.getSFN(currentFilename, sizeof(currentFilename));
+  infile.close();
+  dbgPrint("Playing " + String(currentFilename) +
+           " Channel # is " + String(channelNumber));
+  if (startVideo(currentFilename,
+                 liveMode ? (millis() + millisOffset) / 1000 : 0)) {
     return 1;
   }
   return 0;
@@ -524,36 +538,43 @@ int prevVideo() {
   return startVideoByChannel(channelNumber);
 }
 
+
 int nextVideo() {
   if (aviCount <= 0) {
-  return 0;
+    return 0;
   }
+
   channelNumber++;
+
   if (channelNumber > aviCount) {
-    // Remember the last episode of the previous cycle
-    char lastVideo[sizeof(aviList[0])];
-    strcpy(lastVideo, aviList[aviCount - 1]);
-    // Shuffle the playlist
+
+    // Remember the last directory index.
+    uint16_t lastVideo = aviList[aviCount - 1];
+
+    // Shuffle the playlist.
     for (int i = aviCount - 1; i > 0; i--) {
       int j = random(i + 1);
-      char temp[sizeof(aviList[0])];
-      strcpy(temp, aviList[i]);
-      strcpy(aviList[i], aviList[j]);
-      strcpy(aviList[j], temp);
+
+      uint16_t temp = aviList[i];
+      aviList[i] = aviList[j];
+      aviList[j] = temp;
     }
-    // Prevent the first episode repeating immediately
-    if (strcmp(aviList[0], lastVideo) == 0) {
+
+    // Avoid repeating the previous final episode.
+    if (aviCount > 1 && aviList[0] == lastVideo) {
       int j = random(1, aviCount);
-      char temp[sizeof(aviList[0])];
-      strcpy(temp, aviList[0]);
-      strcpy(aviList[0], aviList[j]);
-      strcpy(aviList[j], temp);
+
+      uint16_t temp = aviList[0];
+      aviList[0] = aviList[j];
+      aviList[j] = temp;
     }
-    // Restart the playlist
+
     channelNumber = 1;
   }
+
   return startVideoByChannel(channelNumber);
 }
+
 
 // Replace strcasecmp with natural sorting algorithm from:
 // https://stackoverflow.com/questions/13856975/how-to-sort-file-names-with-numbers-and-alphabets-in-order-in-c
@@ -592,63 +613,45 @@ int strcasecmp_withNumbers(const void *void_a, const void *void_b) {
 }
 
 //#define cdc SerialUSB
+
 int loadVideoList(char * splashFN) {
   infile.close();
-  File32 rootDir;
-  if (!rootDir.openRoot(sd.vol())) {
+  if (!dir.openRoot(sd.vol())) {
     dbgPrint("SD read error?");
     return 0;
   }
   char fileName[MAX_LFN_LEN];
   aviCount = 0;
-  // Read filenames directly into aviList
-  while (infile.openNext(&rootDir, O_RDONLY) && aviCount < maxVideos) {
-    memset(fileName, 0, MAX_LFN_LEN);
-    infile.getSFN(fileName, MAX_LFN_LEN);
-    infile.getName(fileName, MAX_LFN_LEN);
-    if (fileName[0] != '.') {
+  while (infile.openNext(&dir, O_RDONLY) && aviCount < maxVideos) {
+    memset(fileName, 0, sizeof(fileName));
+    infile.getSFN(fileName, sizeof(fileName));
+    infile.getName(fileName, sizeof(fileName));
+    if (fileName[0] != '.' && !infile.isDirectory()) {
       if (!strcasecmp(fileName, "splash.avi") ||
           !strcasecmp(fileName, "splash.tsv")) {
-
-        // Do not add the splash screen to the playlist
         infile.getSFN(splashFN, 15);
       } else if (strlen(fileName) >= 4 &&
                  (!strcasecmp(fileName + strlen(fileName) - 4, ".avi") ||
                   !strcasecmp(fileName + strlen(fileName) - 4, ".tsv"))) {
-
-        // Store the short filename directly in aviList
-        memset(aviList[aviCount], 0, sizeof(aviList[aviCount]));
-        infile.getSFN(aviList[aviCount], sizeof(aviList[aviCount]));
+        // Store the directory entry index instead of the filename.
+        aviList[aviCount] = infile.dirIndex();
         aviCount++;
       }
     }
-    int e = rootDir.getError();
+    int e = dir.getError();
     if (e) {
       dbgPrint("Directory error " + String(e));
       break;
     }
     infile.close();
   }
-  rootDir.close();
-  // Display the filenames before shuffling (debugging)
-  dbgPrint("");
-  for (int i = 0; i < aviCount; i++) {
-    dbgPrint(aviList[i]);
-  }
-  dbgPrint("");
-  // Fisher-Yates shuffle
+  // Fisher-Yates shuffle.
   for (int i = aviCount - 1; i > 0; i--) {
     int j = random(i + 1);
-    char temp[sizeof(aviList[0])];
-    strcpy(temp, aviList[i]);
-    strcpy(aviList[i], aviList[j]);
-    strcpy(aviList[j], temp);
+    uint16_t temp = aviList[i];
+    aviList[i] = aviList[j];
+    aviList[j] = temp;
   }
-  // Display the shuffled filenames (debugging)
-  dbgPrint("");
-  for (int i = 0; i < aviCount; i++) {
-    dbgPrint(aviList[i]);
-  }
-  dbgPrint("");
+  dbgPrint("Videos found: " + String(aviCount));
   return aviCount;
 }
